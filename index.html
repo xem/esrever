@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Reverse Recorder</title>
+
+<style>
+body{
+    margin:0;
+    padding:20px;
+    background:#111;
+    color:white;
+    font-family:sans-serif;
+    display:flex;
+    flex-direction:column;
+    gap:20px;
+    min-height:100vh;
+    box-sizing:border-box;
+}
+
+button{
+    width:100%;
+    min-height:80px;
+    font-size:1.6rem;
+    font-weight:bold;
+    border:none;
+    border-radius:16px;
+    cursor:pointer;
+}
+
+#record{
+    background:#d32f2f;
+    color:white;
+}
+
+#play{
+    background:#1976d2;
+    color:white;
+}
+
+#reverse{
+    background:#388e3c;
+    color:white;
+}
+
+#share{
+    background:#ff9800;
+    color:white;
+}
+
+.status{
+    text-align:center;
+    font-size:1.2rem;
+}
+</style>
+</head>
+<body>
+
+<div class="status" id="status">
+Prêt.
+</div>
+
+<button id="record">🎤 Enregistrer</button>
+<button id="play">▶ Lire</button>
+<button id="reverse">⏪ Inverser</button>
+<button id="share">📤 Partager</button>
+
+<script>
+
+let mediaRecorder;
+let chunks = [];
+let recording = false;
+
+let originalBlob = null;
+let reversedBlob = null;
+
+const statusEl = document.getElementById("status");
+
+function setStatus(txt){
+    statusEl.textContent = txt;
+}
+
+document.getElementById("record").onclick = async () => {
+
+    if (!recording){
+
+        try{
+
+            const stream = await navigator.mediaDevices.getUserMedia({
+                audio:true
+            });
+
+            chunks = [];
+
+            mediaRecorder = new MediaRecorder(stream);
+
+            mediaRecorder.ondataavailable = e => {
+                chunks.push(e.data);
+            };
+
+            mediaRecorder.onstop = async () => {
+
+                originalBlob = new Blob(chunks,{
+                    type:"audio/webm"
+                });
+
+                reversedBlob = null;
+
+                setStatus("Enregistrement terminé.");
+            };
+
+            mediaRecorder.start();
+
+            recording = true;
+
+            document.getElementById("record").textContent =
+                "⏹ Arrêter";
+
+            setStatus("Enregistrement...");
+
+        }catch(err){
+
+            alert("Micro refusé.");
+            console.error(err);
+
+        }
+
+    }else{
+
+        mediaRecorder.stop();
+
+        recording = false;
+
+        document.getElementById("record").textContent =
+            "🎤 Enregistrer";
+    }
+};
+
+document.getElementById("play").onclick = () => {
+
+    if (!originalBlob){
+        alert("Aucun enregistrement.");
+        return;
+    }
+
+    new Audio(URL.createObjectURL(originalBlob)).play();
+};
+
+async function createReversedBlob(){
+
+    if (reversedBlob) return reversedBlob;
+
+    if (!originalBlob){
+        throw new Error("Pas d'enregistrement");
+    }
+
+    const arrayBuffer = await originalBlob.arrayBuffer();
+
+    const ctx = new AudioContext();
+
+    const audioBuffer =
+        await ctx.decodeAudioData(arrayBuffer);
+
+    const channels = [];
+
+    for(let c=0;c<audioBuffer.numberOfChannels;c++){
+
+        const data =
+            audioBuffer.getChannelData(c);
+
+        const reversed =
+            Float32Array.from(data).reverse();
+
+        channels.push(reversed);
+    }
+
+    const wavBlob =
+        audioBufferToWavBlob(
+            channels,
+            audioBuffer.sampleRate
+        );
+
+    reversedBlob = wavBlob;
+
+    return wavBlob;
+}
+
+document.getElementById("reverse").onclick =
+async () => {
+
+    try{
+
+        const blob =
+            await createReversedBlob();
+
+        new Audio(
+            URL.createObjectURL(blob)
+        ).play();
+
+    }catch(e){
+
+        alert("Aucun enregistrement.");
+    }
+};
+
+document.getElementById("share").onclick =
+async () => {
+
+    try{
+
+        const blob =
+            await createReversedBlob();
+
+        const file = new File(
+            [blob],
+            "audio_inverse.wav",
+            {type:"audio/wav"}
+        );
+
+        if (
+            navigator.share &&
+            navigator.canShare &&
+            navigator.canShare({files:[file]})
+        ){
+
+            await navigator.share({
+                files:[file],
+                title:"Audio inversé"
+            });
+
+        }else{
+
+            const a =
+                document.createElement("a");
+
+            a.href =
+                URL.createObjectURL(file);
+
+            a.download =
+                "audio_inverse.wav";
+
+            a.click();
+        }
+
+    }catch(e){
+
+        alert("Aucun enregistrement.");
+    }
+};
+
+function audioBufferToWavBlob(
+    channelData,
+    sampleRate
+){
+
+    const numChannels =
+        channelData.length;
+
+    const length =
+        channelData[0].length;
+
+    const buffer =
+        new ArrayBuffer(
+            44 + length*numChannels*2
+        );
+
+    const view =
+        new DataView(buffer);
+
+    const writeString = (o,s)=>{
+        for(let i=0;i<s.length;i++){
+            view.setUint8(
+                o+i,
+                s.charCodeAt(i)
+            );
+        }
+    };
+
+    writeString(0,"RIFF");
+
+    view.setUint32(
+        4,
+        36 + length*numChannels*2,
+        true
+    );
+
+    writeString(8,"WAVE");
+    writeString(12,"fmt ");
+
+    view.setUint32(16,16,true);
+    view.setUint16(20,1,true);
+    view.setUint16(22,numChannels,true);
+    view.setUint32(24,sampleRate,true);
+    view.setUint32(
+        28,
+        sampleRate*numChannels*2,
+        true
+    );
+    view.setUint16(
+        32,
+        numChannels*2,
+        true
+    );
+    view.setUint16(34,16,true);
+
+    writeString(36,"data");
+
+    view.setUint32(
+        40,
+        length*numChannels*2,
+        true
+    );
+
+    let offset = 44;
+
+    for(let i=0;i<length;i++){
+
+        for(let ch=0;
+            ch<numChannels;
+            ch++){
+
+            let sample =
+                channelData[ch][i];
+
+            sample =
+                Math.max(
+                    -1,
+                    Math.min(1,sample)
+                );
+
+            view.setInt16(
+                offset,
+                sample < 0
+                ? sample*0x8000
+                : sample*0x7FFF,
+                true
+            );
+
+            offset += 2;
+        }
+    }
+
+    return new Blob(
+        [buffer],
+        {type:"audio/wav"}
+    );
+}
+
+</script>
+
+</body>
+</html>
